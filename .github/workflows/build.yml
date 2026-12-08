@@ -1,0 +1,22 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/action-setup-xmake@v1
+      - name: Configure release build
+        run: xmake config -m release
+      - name: Build all targets
+        run: xmake build -a
+      - name: Run unit and integration tests
+        run: python3 tests/run_build_tests.py

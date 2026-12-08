@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "memscope/shared_report.h"
+#include "memscope/platform.h"
 
 #include <GL/gl.h>
 #include <GLFW/glfw3.h>
@@ -23,12 +24,16 @@
 #include <vector>
 
 #include <fcntl.h>
-#include <dirent.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#else
+#include <dirent.h>
 #include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -94,9 +99,11 @@ int run_guardian(int argc, char **argv) {
         return 126;
     }
 
+#if !defined(__APPLE__)
     if (prctl(PR_SET_PDEATHSIG, SIGUSR1) != 0 || getppid() != expected_parent) {
         return 126;
     }
+#endif
     if (guardian_signal == SIGUSR1) {
         return 128 + SIGUSR1;
     }
@@ -107,7 +114,7 @@ int run_guardian(int argc, char **argv) {
     }
     if (child_pid == 0) {
         if (setpgid(0, getppid()) != 0 ||
-            setenv("LD_PRELOAD", preload, 1) != 0 ||
+            setenv(MEMSCOPE_PRELOAD_ENV, preload, 1) != 0 ||
             setenv("MEMSCOPE_SHM_NAME", shared_memory, 1) != 0) {
             _exit(126);
         }
@@ -121,6 +128,12 @@ int run_guardian(int argc, char **argv) {
     int status = 0;
     bool termination_forwarded = false;
     for (;;) {
+#if defined(__APPLE__)
+        if (getppid() != expected_parent) {
+            kill(-getpgrp(), SIGKILL);
+            return 128 + SIGKILL;
+        }
+#endif
         if (guardian_signal == SIGUSR1) {
             kill(-getpgrp(), SIGKILL);
             return 128 + SIGKILL;
@@ -186,13 +199,10 @@ constexpr KeyMap key_map[] = {
 
 std::string locate_hook() {
     char executable[4096];
-    ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-
-    if (length < 0 || static_cast<size_t>(length) >= sizeof(executable) - 1) {
+    if (memscope_get_executable_path(executable, sizeof(executable)) != 0) {
         return {};
     }
 
-    executable[length] = '\0';
     char *separator = std::strrchr(executable, '/');
 
     if (separator == nullptr) {
@@ -200,7 +210,7 @@ std::string locate_hook() {
     }
 
     *(separator + 1) = '\0';
-    return std::string(executable) + "libmemscope_hook.so";
+    return std::string(executable) + MEMSCOPE_HOOK_FILENAME;
 }
 
 bool initialize_report(Monitor &monitor) {
@@ -260,7 +270,8 @@ bool launch_target(Monitor &monitor, char **arguments) {
     std::string hook = locate_hook();
 
     if (hook.empty() || access(hook.c_str(), R_OK) != 0) {
-        monitor.error = "Não foi possível localizar libmemscope_hook.so ao lado da interface.";
+        monitor.error = std::string("Não foi possível localizar ") +
+            MEMSCOPE_HOOK_FILENAME + " ao lado da interface.";
         return false;
     }
 
@@ -268,11 +279,15 @@ bool launch_target(Monitor &monitor, char **arguments) {
         return false;
     }
 
-    const char *existing_preload = std::getenv("LD_PRELOAD");
+    const char *existing_preload = std::getenv(MEMSCOPE_PRELOAD_ENV);
     std::string preload = hook;
 
     if (existing_preload != nullptr && existing_preload[0] != '\0') {
+#if defined(__APPLE__)
+        preload += ':';
+#else
         preload += ' ';
+#endif
         preload += existing_preload;
     }
 
@@ -280,9 +295,10 @@ bool launch_target(Monitor &monitor, char **arguments) {
     std::string guardian_shared_memory_entry = "MEMSCOPE_GUARDIAN_SHM_NAME=" + monitor.shm_name;
     std::vector<char *> guardian_environment;
 
+    std::string preload_prefix = std::string(MEMSCOPE_PRELOAD_ENV) + "=";
     for (size_t i = 0; environ[i] != nullptr; ++i) {
         if (std::strncmp(environ[i], "MEMSCOPE_SHM_NAME=", 18) != 0 &&
-            std::strncmp(environ[i], "LD_PRELOAD=", 11) != 0 &&
+            std::strncmp(environ[i], preload_prefix.c_str(), preload_prefix.size()) != 0 &&
             std::strncmp(environ[i], "MEMSCOPE_GUARDIAN_PRELOAD=", 26) != 0 &&
             std::strncmp(environ[i], "MEMSCOPE_GUARDIAN_SHM_NAME=", 27) != 0) {
             guardian_environment.push_back(environ[i]);
@@ -294,13 +310,10 @@ bool launch_target(Monitor &monitor, char **arguments) {
     guardian_environment.push_back(nullptr);
 
     char executable[4096];
-    ssize_t executable_length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-    if (executable_length < 0 ||
-        static_cast<size_t>(executable_length) >= sizeof(executable) - 1) {
+    if (memscope_get_executable_path(executable, sizeof(executable)) != 0) {
         monitor.error = "Não foi possível localizar o executável da interface.";
         return false;
     }
-    executable[executable_length] = '\0';
 
     std::vector<std::string> guardian_arguments;
     guardian_arguments.emplace_back(executable);
@@ -435,6 +448,33 @@ static bool read_proc_parent(pid_t pid, pid_t &parent, uint64_t &rss_bytes) {
     parent = -1;
     rss_bytes = 0;
 
+#if defined(__APPLE__)
+    struct proc_bsdinfo process_info{};
+    int bsd_info_size = proc_pidinfo(
+        pid,
+        PROC_PIDTBSDINFO,
+        0,
+        &process_info,
+        sizeof(process_info)
+    );
+    if (bsd_info_size != sizeof(process_info)) {
+        return false;
+    }
+
+    parent = static_cast<pid_t>(process_info.pbi_ppid);
+    struct proc_taskinfo task_info{};
+    int task_info_size = proc_pidinfo(
+        pid,
+        PROC_PIDTASKINFO,
+        0,
+        &task_info,
+        sizeof(task_info)
+    );
+    if (task_info_size == sizeof(task_info)) {
+        rss_bytes = task_info.pti_resident_size;
+    }
+    return true;
+#else
     char path[64];
     std::snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
     FILE *status = std::fopen(path, "r");
@@ -461,6 +501,7 @@ static bool read_proc_parent(pid_t pid, pid_t &parent, uint64_t &rss_bytes) {
     }
     std::fclose(status);
     return parent >= 0;
+#endif
 }
 
 void update_process_tree(Monitor &monitor) {
@@ -473,14 +514,40 @@ void update_process_tree(Monitor &monitor) {
     std::vector<pid_t> descendants;
     descendants.push_back(monitor.target_pid);
 
+#if defined(__APPLE__)
+    int process_bytes = proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);
+    if (process_bytes <= 0) {
+        return;
+    }
+    std::vector<pid_t> system_pids(
+        static_cast<size_t>(process_bytes) / sizeof(pid_t) + 32
+    );
+    process_bytes = proc_listpids(
+        PROC_ALL_PIDS,
+        0,
+        system_pids.data(),
+        static_cast<int>(system_pids.size() * sizeof(pid_t))
+    );
+    if (process_bytes <= 0) {
+        return;
+    }
+    system_pids.resize(static_cast<size_t>(process_bytes) / sizeof(pid_t));
+#else
     DIR *proc = opendir("/proc");
     if (proc == nullptr) {
         return;
     }
+#endif
 
     bool found_new;
     do {
         found_new = false;
+#if defined(__APPLE__)
+        for (pid_t pid : system_pids) {
+            if (pid <= 0) {
+                continue;
+            }
+#else
         dirent *entry;
         while ((entry = readdir(proc)) != nullptr) {
             char *end = nullptr;
@@ -490,6 +557,7 @@ void update_process_tree(Monitor &monitor) {
             }
 
             pid_t pid = static_cast<pid_t>(pid_value);
+#endif
             pid_t parent;
             uint64_t rss;
             if (!read_proc_parent(pid, parent, rss)) {
@@ -502,7 +570,9 @@ void update_process_tree(Monitor &monitor) {
                 }
             }
         }
+#if !defined(__APPLE__)
         rewinddir(proc);
+#endif
     } while (found_new);
 
     for (pid_t pid : descendants) {
@@ -513,7 +583,9 @@ void update_process_tree(Monitor &monitor) {
         }
     }
     monitor.descendant_count = descendants.size() > 1 ? descendants.size() - 1 : 0;
+#if !defined(__APPLE__)
     closedir(proc);
+#endif
 }
 
 void poll_target(Monitor &monitor) {

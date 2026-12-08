@@ -4,8 +4,9 @@ set -euo pipefail
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 prefix="${1:-$HOME/.local}"
 
-if [[ "$(uname -s)" != "Linux" ]]; then
-    printf 'MemScope currently supports installation on Linux only; native macOS and Windows backends are not available yet.\n' >&2
+platform="$(uname -s)"
+if [[ "$platform" != "Linux" && "$platform" != "Darwin" ]]; then
+    printf 'MemScope installation currently supports Linux and macOS only; native Windows support is not available yet.\n' >&2
     exit 1
 fi
 

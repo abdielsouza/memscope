@@ -29,6 +29,9 @@ def main():
         )
 
     cli, hook, target, marker = map(os.path.abspath, sys.argv[1:])
+    preload_variable = (
+        "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
+    )
     for path in (cli, hook, target, marker):
         require(os.path.isfile(path), f"test input does not exist: {path}")
 
@@ -80,11 +83,11 @@ def main():
     require("exec failed" in missing.stderr, "exec failure was not diagnosed")
 
     environment = os.environ.copy()
-    environment["LD_PRELOAD"] = marker
+    environment[preload_variable] = marker
     preserved = run([cli, "run", "--json", target, "preload"], environment)
     require(
         preserved.returncode == 0,
-        f"existing LD_PRELOAD was not preserved: {preserved.stderr}",
+        f"existing {preload_variable} was not preserved: {preserved.stderr}",
     )
     preserved_report = json.loads(preserved.stdout)
     require(preserved_report["process"]["exit_code"] == 0, "preload report invalid")

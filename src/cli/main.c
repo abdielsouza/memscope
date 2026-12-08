@@ -2,6 +2,7 @@
 
 #include "memscope/report.h"
 #include "memscope/shared_memory.h"
+#include "memscope/platform.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,13 +31,9 @@ extern char **environ;
 static int find_hook_path(char *buffer, size_t capacity) {
     char executable[PATH_MAX];
 
-    ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable));
-
-    if (length < 0 || (size_t) length >= sizeof(executable)) {
+    if (memscope_get_executable_path(executable, sizeof(executable)) != 0) {
         return -1;
     }
-
-    executable[length] = '\0';
 
     char *separator = strrchr(executable, '/');
 
@@ -46,7 +43,7 @@ static int find_hook_path(char *buffer, size_t capacity) {
 
     *(separator + 1) = '\0';
 
-    int written = snprintf(buffer, capacity, "%slibmemscope_hook.so", executable);
+    int written = snprintf(buffer, capacity, "%s%s", executable, MEMSCOPE_HOOK_FILENAME);
 
     if (written < 0 || (size_t) written >= capacity) {
         return -1;
@@ -132,9 +129,15 @@ static int build_child_environment(
     char **preload_entry_out
 ) {
     static const char shared_memory_prefix[] = "MEMSCOPE_SHM_NAME=";
-    static const char preload_prefix[] = "LD_PRELOAD=";
+    char preload_prefix[64];
+    int prefix_length = snprintf(preload_prefix, sizeof(preload_prefix), "%s=", MEMSCOPE_PRELOAD_ENV);
 
-    const char *existing_preload = getenv("LD_PRELOAD");
+    if (prefix_length < 0 || (size_t)prefix_length >= sizeof(preload_prefix)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+
+    const char *existing_preload = getenv(MEMSCOPE_PRELOAD_ENV);
     size_t hook_length = strlen(hook_path);
     size_t existing_length = existing_preload != NULL ? strlen(existing_preload) : 0;
     bool has_existing_preload = existing_length > 0;
@@ -148,7 +151,7 @@ static int build_child_environment(
     }
 
     size_t preload_length = hook_length + separator_length + existing_length;
-    size_t preload_prefix_length = sizeof(preload_prefix) - 1;
+    size_t preload_prefix_length = (size_t)prefix_length;
     size_t shared_memory_prefix_length = sizeof(shared_memory_prefix) - 1;
     size_t shm_name_length = strlen(shm_name);
 
@@ -184,7 +187,12 @@ static int build_child_environment(
     memcpy(preload_entry + preload_prefix_length, hook_path, hook_length);
 
     if (has_existing_preload) {
-        preload_entry[preload_prefix_length + hook_length] = ' ';
+        preload_entry[preload_prefix_length + hook_length] =
+#if defined(__APPLE__)
+            ':';
+#else
+            ' ';
+#endif
         memcpy(
             preload_entry + preload_prefix_length + hook_length + 1,
             existing_preload,
@@ -233,7 +241,7 @@ static int run_application(char **arguments, int json_output) {
     char hook_path[PATH_MAX];
 
     if (find_hook_path(hook_path, sizeof(hook_path)) != 0) {
-        fprintf(stderr, "MemScope: unable to locate libmemscope_hook.so\n");
+        fprintf(stderr, "MemScope: unable to locate %s\n", MEMSCOPE_HOOK_FILENAME);
         return 1;
     }
 

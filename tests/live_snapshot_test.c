@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "memscope/shared_report.h"
+#include "memscope/platform.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -67,10 +68,22 @@ int main(int argc, char **argv) {
     report->live_enabled = 1;
     memscope_report_store_state(report, REPORT_STATE_INITIALIZING);
 
-    const char *existing_preload = getenv("LD_PRELOAD");
+    const char *existing_preload = getenv(MEMSCOPE_PRELOAD_ENV);
+    char preload_prefix[64];
+    int prefix_length = snprintf(
+        preload_prefix,
+        sizeof(preload_prefix),
+        "%s=",
+        MEMSCOPE_PRELOAD_ENV
+    );
+    if (prefix_length < 0 || (size_t)prefix_length >= sizeof(preload_prefix)) {
+        fprintf(stderr, "unable to format preload environment name\n");
+        goto cleanup;
+    }
+
     size_t preload_capacity = strlen(argv[1]) +
         (existing_preload != NULL ? strlen(existing_preload) : 0) + 2;
-    char *preload_entry = malloc(preload_capacity + sizeof("LD_PRELOAD="));
+    char *preload_entry = malloc(preload_capacity + (size_t)prefix_length + 1);
     char *shm_entry = malloc(strlen(shm_name) + sizeof("MEMSCOPE_SHM_NAME="));
 
     if (preload_entry == NULL || shm_entry == NULL) {
@@ -82,10 +95,15 @@ int main(int argc, char **argv) {
 
     int preload_length = snprintf(
         preload_entry,
-        preload_capacity + sizeof("LD_PRELOAD="),
-        "LD_PRELOAD=%s%s%s",
+        preload_capacity + (size_t)prefix_length + 1,
+        "%s%s%s%s",
+        preload_prefix,
         argv[1],
+#if defined(__APPLE__)
+        existing_preload != NULL && existing_preload[0] != '\0' ? ":" : "",
+#else
         existing_preload != NULL && existing_preload[0] != '\0' ? " " : "",
+#endif
         existing_preload != NULL ? existing_preload : ""
     );
     int shm_length = snprintf(
@@ -120,7 +138,7 @@ int main(int argc, char **argv) {
     size_t output_index = 0;
 
     for (size_t i = 0; i < environment_count; ++i) {
-        if (!has_prefix(environ[i], "LD_PRELOAD=") &&
+        if (!has_prefix(environ[i], preload_prefix) &&
             !has_prefix(environ[i], "MEMSCOPE_SHM_NAME=")) {
             child_environment[output_index++] = environ[i];
         }

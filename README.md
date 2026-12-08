@@ -1,22 +1,25 @@
 # MemScope
 
 MemScope é uma ferramenta experimental para observar alocações de memória de
-um programa Linux. Ela inicia o processo solicitado com uma biblioteca de
-interceptação (`LD_PRELOAD`), acompanha chamadas a `malloc`, `calloc`,
-`realloc` e `free`, e apresenta um resumo em texto ou JSON. O target opcional
-`memscope_gui` oferece gráficos e estatísticas durante a execução.
+programas Linux e macOS. Ela inicia o processo solicitado com uma biblioteca
+de interceptação (`LD_PRELOAD` no Linux ou `DYLD_INSERT_LIBRARIES` no macOS),
+acompanha chamadas a `malloc`, `calloc`, `realloc` e `free`, e apresenta um
+resumo em texto ou JSON. O target opcional `memscope_gui` oferece gráficos e
+estatísticas durante a execução.
 
 > **Escopo atual:** o relatório contém contagens e bytes agregados. O MemScope
 > não registra stack traces, locais de origem nem tamanhos por alocação.
 
 ## Requisitos
 
-- Linux com suporte a `LD_PRELOAD`, `posix_spawnp` e memória compartilhada POSIX.
+- Linux com suporte a `LD_PRELOAD`, ou macOS com `DYLD_INSERT_LIBRARIES`.
+- `posix_spawnp` e memória compartilhada POSIX.
 - [xmake](https://xmake.io/) para configurar e compilar o projeto.
 - GCC ou Clang com suporte a C11 e C++17.
 - Dependências gerenciadas pelo xmake: yyjson, ImGui, ImPlot e GLFW.
+- Windows ainda não é suportado; o backend nativo está pendente.
 
-## Instalação rápida no Linux
+## Instalação rápida no Linux e macOS
 
 Com o xmake instalado, compile a versão release e instale os executáveis e o
 hook no mesmo diretório:
@@ -33,8 +36,8 @@ administrador. É possível informar outro prefixo:
 ```
 
 Adicione o diretório `bin` do prefixo ao `PATH` se necessário. O script falha
-com uma mensagem explícita em sistemas diferentes do Linux: os backends nativos
-de macOS e Windows ainda não estão implementados.
+com uma mensagem explícita em sistemas diferentes do Linux e macOS; Windows
+ainda não é suportado.
 
 ## Compilação
 
@@ -45,8 +48,9 @@ interceptação e o programa de demonstração:
 xmake build memscope memscope_gui memscope_hook allocation_demo
 ```
 
-O xmake coloca os binários no diretório da plataforma e configuração. Em uma
-compilação Linux x86_64 de debug, por exemplo, os arquivos ficam em:
+O xmake coloca os binários no diretório da plataforma, arquitetura e
+configuração. Em uma compilação Linux x86_64 de debug, por exemplo, os
+arquivos ficam em:
 
 ```text
 build/linux/x86_64/debug/memscope
@@ -56,7 +60,9 @@ build/linux/x86_64/debug/allocation_demo
 ```
 
 O CLI localiza `libmemscope_hook.so` no mesmo diretório do executável; mantenha
-os dois juntos ao executar ou distribuir o MemScope.
+os dois juntos ao executar ou distribuir o MemScope. No macOS, a biblioteca
+equivalente é `libmemscope_hook.dylib` e fica junto aos executáveis sob
+`build/macosx/<arquitetura>/<configuração>/`.
 
 ## Uso
 
@@ -88,8 +94,9 @@ O código de saída do CLI corresponde ao do programa monitorado. Se o processo
 terminar por sinal, o código retornado é `128 + número_do_sinal`. Uma falha ao
 iniciar a instrumentação ou recuperar o relatório é informada em `stderr`.
 
-O MemScope coloca seu hook antes de qualquer valor `LD_PRELOAD` já existente
-no ambiente do CLI e preserva as bibliotecas listadas nessa variável.
+O MemScope coloca seu hook antes de qualquer biblioteca já listada em
+`LD_PRELOAD` (Linux) ou `DYLD_INSERT_LIBRARIES` (macOS), preservando os valores
+existentes.
 
 ### Monitoramento gráfico em tempo real
 
@@ -103,7 +110,8 @@ build/linux/x86_64/debug/memscope_gui \
 A janela exibe memória atual e de pico, alocações ativas e totais, além de
 gráficos de memória e atividade de alocação atualizados enquanto o processo
 está em execução. O botão **Parar processo** envia `SIGTERM` ao alvo. A
-interface e `libmemscope_hook.so` devem permanecer no mesmo diretório.
+interface e a biblioteca de hook (`.so` no Linux, `.dylib` no macOS) devem
+permanecer no mesmo diretório.
 Um processo guardião monitora o alvo; se a interface for encerrada abruptamente,
 o guardião força o encerramento do grupo do alvo e dos processos-filhos que
 permanecerem nesse grupo.
@@ -162,8 +170,10 @@ ponteiros ausentes da tabela.
 
 1. O CLI ou a interface cria e inicializa uma região de memória compartilhada
    para o relatório.
-2. O lançador inicia o processo-alvo com `libmemscope_hook.so` em `LD_PRELOAD`
-   e informa à biblioteca o nome da região compartilhada.
+2. O lançador inicia o processo-alvo com `libmemscope_hook.so` em
+   `LD_PRELOAD` (Linux) ou `libmemscope_hook.dylib` em
+   `DYLD_INSERT_LIBRARIES` (macOS), e informa à biblioteca o nome da região
+   compartilhada.
 3. O hook resolve os símbolos do alocador real e encaminha as chamadas
    interceptadas ao rastreador.
 4. No modo gráfico, o hook publica snapshots consistentes na memória
@@ -210,14 +220,19 @@ build/linux/x86_64/debug/memscope_live_snapshot_tests \
   build/linux/x86_64/debug/memscope_test_target
 ```
 
-Os testes cobrem contadores, limite da tabela, atualizações concorrentes,
+Os mesmos alvos de teste podem ser compilados no macOS; use os caminhos
+gerados em `build/macosx/<arquitetura>/<configuração>/` e substitua
+`libmemscope_hook.so` / `libmemscope_test_preload.so` por suas variantes
+`.dylib`. Os testes cobrem contadores, limite da tabela, atualizações concorrentes,
 schema JSON, saída em texto, códigos de saída, encerramento por sinal e
-coexistência com outro `LD_PRELOAD`, além dos snapshots de memória em tempo real.
+coexistência com outra biblioteca de injeção, além dos snapshots de memória
+em tempo real.
 
 ## Limitações
 
-- A implementação é específica para Linux e depende de `LD_PRELOAD`; processos
-  que removem ou ignoram essa variável podem não ser instrumentados.
+- No macOS, programas protegidos pelo SIP ou com restrições de hardened runtime
+  podem ignorar `DYLD_INSERT_LIBRARIES` e não ser instrumentados.
+- O suporte nativo a Windows ainda não está implementado.
 - A tabela tem tamanho fixo. Quando cheia, novas alocações deixam de ser
   acompanhadas e incrementam `dropped`.
 - Não há atribuição de alocações a funções, arquivos ou stack traces.

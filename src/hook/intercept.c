@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -16,6 +17,18 @@ typedef void *(*MallocFn)(size_t);
 typedef void *(*CallocFn)(size_t, size_t);
 typedef void *(*ReallocFn)(void*, size_t);
 typedef void (*FreeFn)(void*);
+
+#if defined(__APPLE__)
+#define MEMSCOPE_MALLOC memscope_malloc
+#define MEMSCOPE_CALLOC memscope_calloc
+#define MEMSCOPE_REALLOC memscope_realloc
+#define MEMSCOPE_FREE memscope_free
+#else
+#define MEMSCOPE_MALLOC malloc
+#define MEMSCOPE_CALLOC calloc
+#define MEMSCOPE_REALLOC realloc
+#define MEMSCOPE_FREE free
+#endif
 
 /* Resolved lazily so the interposer can bootstrap its own initialization. */
 static MallocFn real_malloc = NULL;
@@ -79,7 +92,7 @@ static void ensure_symbols(void) {
  * Interpose malloc and count only successful allocations made by the real
  * allocator. Recursive startup allocations use the fixed bootstrap arena.
  */
-void* malloc(size_t size) {
+void* MEMSCOPE_MALLOC(size_t size) {
     if (resolving) {
         return memscope_bootstrap_alloc(size);
     }
@@ -104,7 +117,7 @@ void* malloc(size_t size) {
  * Interpose calloc and reject multiplication overflow. During recursive
  * startup, explicitly zero the memory returned by the bootstrap allocator.
  */
-void* calloc(size_t count, size_t size) {
+void* MEMSCOPE_CALLOC(size_t count, size_t size) {
     if (count != 0 && size > SIZE_MAX / count) {
         return NULL;
     }
@@ -147,13 +160,13 @@ void* calloc(size_t count, size_t size) {
  * Keep bootstrap pointers within the bootstrap allocator; normal realloc
  * updates tracker state only after the system allocator succeeds.
  */
-void* realloc(void *ptr, size_t size) {
+void* MEMSCOPE_REALLOC(void *ptr, size_t size) {
     if (ptr == NULL) {
-        return malloc(size);
+        return MEMSCOPE_MALLOC(size);
     }
 
     if (size == 0) {
-        free(ptr);
+        MEMSCOPE_FREE(ptr);
         return NULL;
     }
 
@@ -184,7 +197,7 @@ void* realloc(void *ptr, size_t size) {
 }
 
 /* Bootstrap storage is arena-owned; normal pointers are recorded before release. */
-void free(void *ptr) {
+void MEMSCOPE_FREE(void *ptr) {
     if (ptr == NULL) {
         return;
     }
@@ -207,6 +220,23 @@ void free(void *ptr) {
     memscope_shared_publish();
     real_free(ptr);
 }
+
+#if defined(__APPLE__)
+#define MEMSCOPE_DYLD_INTERPOSE(replacement, replacee) \
+    __attribute__((used)) static struct { \
+        const void *replacement; \
+        const void *replacee; \
+    } memscope_interpose_##replacee \
+        __attribute__((section("__DATA,__interpose"))) = { \
+            (const void *)(uintptr_t)&replacement, \
+            (const void *)(uintptr_t)&replacee \
+        }
+
+MEMSCOPE_DYLD_INTERPOSE(MEMSCOPE_MALLOC, malloc);
+MEMSCOPE_DYLD_INTERPOSE(MEMSCOPE_CALLOC, calloc);
+MEMSCOPE_DYLD_INTERPOSE(MEMSCOPE_REALLOC, realloc);
+MEMSCOPE_DYLD_INTERPOSE(MEMSCOPE_FREE, free);
+#endif
 
 /* Attach to the CLI-created shared report before application allocations begin. */
 __attribute__((constructor))
