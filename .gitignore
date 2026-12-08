@@ -1,0 +1,10 @@
+# VSCode and Xmake
+.vscode/
+.xmake/
+build/
+
+# Prompts folder
+prompts/
+
+# ImGui
+imgui.ini
