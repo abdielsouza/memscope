@@ -14,8 +14,27 @@ interceptação (`LD_PRELOAD`), acompanha chamadas a `malloc`, `calloc`,
 - Linux com suporte a `LD_PRELOAD`, `posix_spawnp` e memória compartilhada POSIX.
 - [xmake](https://xmake.io/) para configurar e compilar o projeto.
 - GCC ou Clang com suporte a C11 e C++17.
-- Dependências gerenciadas pelo xmake: yyjson 0.13.0, CException, ImGui,
-  ImPlot e GLFW.
+- Dependências gerenciadas pelo xmake: yyjson, ImGui, ImPlot e GLFW.
+
+## Instalação rápida no Linux
+
+Com o xmake instalado, compile a versão release e instale os executáveis e o
+hook no mesmo diretório:
+
+```sh
+./scripts/install.sh
+```
+
+Por padrão, os arquivos são instalados em `~/.local/bin`, sem exigir acesso de
+administrador. É possível informar outro prefixo:
+
+```sh
+./scripts/install.sh /opt/memscope
+```
+
+Adicione o diretório `bin` do prefixo ao `PATH` se necessário. O script falha
+com uma mensagem explícita em sistemas diferentes do Linux: os backends nativos
+de macOS e Windows ainda não estão implementados.
 
 ## Compilação
 
